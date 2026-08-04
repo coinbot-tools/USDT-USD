@@ -4,7 +4,13 @@ import time
 from datetime import datetime, timezone
 from typing import Dict, Optional
 
-from config import STALE_AFTER_SECONDS, YAHOO_CHECK_INTERVAL, YAHOO_DIVERGENCE_THRESHOLD
+from config import (
+    KB_PYTH_MAX_DIVERGENCE,
+    STALE_AFTER_SECONDS,
+    YAHOO_CHECK_INTERVAL,
+    YAHOO_DIVERGENCE_THRESHOLD,
+)
+from fx_packages.kb_fx import fetch_kb_usdkrw
 from fx_packages.naver_fx import fetch_naver_usdkrw
 from fx_packages.pyth_fx import fetch_pyth_usdkrw
 from fx_packages.yahoo_fx import fetch_yahoo_usdkrw
@@ -26,6 +32,26 @@ def _is_usable(quote: Optional[Dict[str, object]]) -> bool:
     if quote["source"] == "하나은행" and quote.get("market_status") != "OPEN":
         return False
     return _age_seconds(quote) <= STALE_AFTER_SECONDS
+
+
+def _kb_is_usable(kb: Optional[Dict[str, object]], pyth: Optional[Dict[str, object]]) -> bool:
+    """KB carries no quote timestamp, so its liveness is judged against Pyth.
+
+    Pyth publishes a real timestamp and trades 24x5, so if it is still fresh and KB
+    agrees with it, KB is quoting. If only KB freezes the two drift apart and KB drops
+    out on its own. And when the market itself is shut (06:00-07:00, weekends) Pyth
+    fails its own age check first, which closes this gate too — so the STALE windows the
+    README documents survive without anything here knowing what time it is.
+    """
+    if kb is None or not _is_usable(pyth):
+        return False
+    return abs(kb["rate"] - pyth["rate"]) <= KB_PYTH_MAX_DIVERGENCE
+
+
+def _adopt(quote: Dict[str, object], note: Optional[str] = None) -> Dict[str, object]:
+    result = {**quote, "stale": False, "note": note}
+    _state["last_good"] = result
+    return result
 
 
 async def _cross_check(rate: float) -> Optional[str]:
@@ -59,35 +85,42 @@ async def _cross_check(rate: float) -> Optional[str]:
 
 
 async def get_usd_krw() -> Optional[Dict[str, object]]:
-    """Resolve USD/KRW from 하나은행 first, then Pyth, then Yahoo.
+    """Resolve USD/KRW from 하나은행 first, then KB국민은행, then Pyth, then Yahoo.
 
     Returns {"rate", "source", "at", "stale", "note"} or None if no source has ever
     produced a value. A stale result is normal at night (06:00-07:00 KST) and on
     weekends, when the FX market itself is closed.
     """
-    naver, pyth = await asyncio.gather(fetch_naver_usdkrw(), fetch_pyth_usdkrw())
+    naver, kb, pyth = await asyncio.gather(
+        fetch_naver_usdkrw(), fetch_kb_usdkrw(), fetch_pyth_usdkrw()
+    )
 
+    # KB is deliberately left out of the candidate pool: it has no `at`, so it would
+    # blow up the max() below, and a quote of unknown vintage has no business winning a
+    # contest over which frozen value was published most recently.
     candidates = [quote for quote in (naver, pyth) if quote is not None]
 
-    for quote in (naver, pyth):  # priority order
-        if _is_usable(quote):
-            result = {**quote, "stale": False, "note": None}
-            if quote["source"] == "Pyth":
-                result["note"] = await _cross_check(quote["rate"])
-            _state["last_good"] = result
-            return result
+    if _is_usable(naver):
+        return _adopt(naver)
 
-    # 하나은행 and Pyth are both frozen or unreachable, so Yahoo earns its call.
+    if _kb_is_usable(kb, pyth):
+        # Agreement with a live Pyth is what just established this rate is current, so
+        # stamping `at` here is an honest record of when we confirmed it.
+        return _adopt({**kb, "at": datetime.now(timezone.utc)})
+
+    if _is_usable(pyth):
+        return _adopt(pyth, note=await _cross_check(pyth["rate"]))
+
+    # 하나은행, KB and Pyth are all frozen or unreachable, so Yahoo earns its call.
     yahoo = await fetch_yahoo_usdkrw()
     if yahoo is not None:
         candidates.append(yahoo)
         if _is_usable(yahoo):
-            result = {**yahoo, "stale": False, "note": None}
-            _state["last_good"] = result
-            return result
+            return _adopt(yahoo)
 
     # Everything is frozen. Use whichever quote was published most recently: on a
     # weekend that is Pyth (froze Sat 06:00 KST), not 하나은행 (froze Friday evening).
+    # KB is absent here by design — see the candidates comment above.
     stale_pool = list(candidates)
     if _state["last_good"] is not None:
         stale_pool.append(_state["last_good"])

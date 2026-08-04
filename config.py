@@ -34,6 +34,18 @@ STALE_AFTER_SECONDS = 600
 YAHOO_CHECK_INTERVAL = 900
 YAHOO_DIVERGENCE_THRESHOLD = 3.0
 
+# KB's response carries no quote timestamp, so an age check is impossible. Liveness is
+# judged instead by agreement with Pyth, which does publish a real timestamp. Measured
+# tracking error against Pyth was mean 0.20 / max 0.86 with the market moving; 2.0 is
+# ~2.3x that peak. Too loose and a frozen KB passes as live, too tight and it flaps to
+# Pyth on every fast move. Showing a frozen rate as live is the worse failure, so this
+# errs tight.
+KB_PYTH_MAX_DIVERGENCE = 2.0
+
+# KB is a secondary source that Pyth already covers, so a dead KB must not eat the tick.
+# MAX_RETRIES would cost 5x5s timeouts plus 15s of backoff; two attempts caps it at ~11s.
+KB_MAX_RETRIES = 2
+
 # Pyth FX.USD/KRW spot feed
 PYTH_USDKRW_FEED_ID = "e539120487c29b4defdf9a53d337316ea022a2688978a468f9efd847201be7e3"
 

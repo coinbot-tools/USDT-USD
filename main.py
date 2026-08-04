@@ -1,4 +1,3 @@
-import argparse
 import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
@@ -47,20 +46,15 @@ async def tick() -> None:
     await telegram_alert(message)
 
 
-async def main(once: bool) -> None:
+async def main() -> None:
     while True:
         try:
             await tick()
         except Exception as exc:  # safeguard loop, log and continue
             logging.exception("Main loop iteration failed: %s", exc)
 
-        if once:
-            return
-
         await asyncio.sleep(SLEEP_INTERVAL)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Bithumb USDT/KRW minus USD/KRW gap alert")
-    parser.add_argument("--once", action="store_true", help="run a single tick and exit")
-    asyncio.run(main(parser.parse_args().once))
+    asyncio.run(main())
