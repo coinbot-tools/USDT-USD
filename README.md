@@ -153,7 +153,7 @@ KB 는 매 틱 Pyth 와 (그것도 3.0원이 아니라 2.0원 기준으로) 대�
 
 ## 웹 (Vercel)
 
-`index.html` 을 열어 두면 새로고침 없이 계속 움직인다. 로컬 텔레그램 루프와는 별개로 돌아간다.
+`public/index.html` 을 열어 두면 새로고침 없이 계속 움직인다. 로컬 텔레그램 루프와는 별개로 돌아간다.
 
 USDT 는 초당 여러 번 움직이고 환율은 분당 1\~2회만 움직여서 **두 레그를 분리했다.**
 
@@ -257,6 +257,15 @@ Error: No python entrypoint found in default locations, but found potential entr
 
 그래서 엔드포인트 경로가 `/api/fx` 가 아니라 **`/api`** 다.
 
+**3. `index.html` 은 루트에 두면 안 된다 → `public/index.html`.** 진입점으로 인식된
+`api/index.py` 는 **개별 함수가 아니라 앱 전체의 catch-all** 로 동작해서, 루트에 둔
+`index.html` 을 무시하고 `/` 에도 환율 JSON 을 뱉었다. 파이썬 앱과 함께 쓰는 정적 파일은
+`public/` 에 둬야 CDN 이 함수보다 먼저 잡는다 (Vercel 문서가 Flask 의 `static_folder`
+대신 `public/**` 를 쓰라고 명시한다).
+
+`public/` 에 없는 경로는 전부 함수로 가므로, 오타 난 URL 도 환율 JSON 을 돌려준다.
+단일 목적 대시보드라 그냥 두었다.
+
 에러가 제안하는 `pyproject.toml` 의 `[tool.vercel] entrypoint` 는 **쓰지 않았다.** 그건
 지정한 변수를 앱 전체의 단일 진입점으로 만드는 건데, 이 `handler` 는 라우터가 아니라
 엔드포인트 하나짜리 `BaseHTTPRequestHandler` 라 `index.html` 정적 서빙이 위태로워진다.
@@ -288,7 +297,7 @@ Error: No python entrypoint found in default locations, but found potential entr
 bot.py                      1분 루프 · 메시지 포맷 · print + telegram (main.py 면 안 된다)
 config.py                   .env 로딩 + 상수
 telegram_alert.py           전송 (429 Retry-After, 401 토큰 지문 로깅)
-index.html                  웹 대시보드 (빗썸 웹소켓 + /api 폴링)
+public/index.html           웹 대시보드 (빗썸 웹소켓 + /api 폴링)
 api/index.py                Vercel 서버리스 /api — get_usd_krw(cross_check=False)
 .vercelignore               로컬 전용 파일을 함수 번들에서 제외
 bithumb_packages/
