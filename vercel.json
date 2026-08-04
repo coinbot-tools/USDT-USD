@@ -1,7 +1,0 @@
-{
-  "functions": {
-    "api/fx.py": {
-      "includeFiles": "{config.py,fx_packages/**}"
-    }
-  }
-}

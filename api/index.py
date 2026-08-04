@@ -1,4 +1,4 @@
-"""Vercel serverless function serving the USD/KRW leg of the dashboard.
+"""Vercel serverless function serving the USD/KRW leg of the dashboard. Served at /api.
 
 Only the FX leg lives here. The browser subscribes to Bithumb's public websocket for
 USDT directly and does the subtraction itself, so this is called once every 30s per
@@ -7,6 +7,11 @@ edge cache window rather than on every tick.
 Naver is the reason this function exists at all: 빗썸·Pyth·KB all send
 Access-Control-Allow-Origin: *, but 하나은행's quote via Naver does not, so it cannot be
 fetched from a browser.
+
+The filename matters. Vercel only looks for a Python entrypoint in app/index/server/
+main/wsgi/asgi.py, at the root or inside src/, app/ or api/. As api/fx.py this failed to
+deploy with "No python entrypoint found in default locations" even though the build log
+listed it as a candidate, so do not rename it back to something descriptive.
 """
 import asyncio
 import json
@@ -14,8 +19,9 @@ import os
 import sys
 from http.server import BaseHTTPRequestHandler
 
-# The function is bundled from api/, so the repo root has to be put on the path before
-# config/fx_packages can be imported. vercel.json's includeFiles ships those files.
+# The function runs from api/, so the repo root has to be on the path before
+# config/fx_packages can be imported. Python bundles include every reachable project
+# file by default, so those ship without any vercel.json entry.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fx_packages.usd_krw import get_usd_krw  # noqa: E402

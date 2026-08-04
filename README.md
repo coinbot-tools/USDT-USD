@@ -12,7 +12,7 @@ Gap  : -1.90
 ## 실행
 
 ```bash
-cd /Users/rocketman/Documents/USDT-USD && ~/venv/bin/python main.py
+cd /Users/rocketman/Documents/USDT-USD && ~/venv/bin/python bot.py
 ```
 
 `~/venv` (Python 3.11.11, aiohttp 3.10.11) 로 돌린다. 시스템 기본 `python3` 는 3.14 인데
@@ -158,8 +158,8 @@ KB 는 매 틱 Pyth 와 (그것도 3.0원이 아니라 2.0원 기준으로) 대�
 USDT 는 초당 여러 번 움직이고 환율은 분당 1\~2회만 움직여서 **두 레그를 분리했다.**
 
 ```
-브라우저 ──웹소켓(직접)──> 빗썸                       USDT, 틱 단위
-        └─fetch 30초──> /api/fx ──> 하나은행·KB·Pyth   USD
+브라우저 ──웹소켓(직접)──> 빗썸                    USDT, 틱 단위
+        └─fetch 30초──> /api ──> 하나은행·KB·Pyth   USD
         Gap = USDT − USD  (브라우저에서 뺄셈)
 ```
 
@@ -168,7 +168,7 @@ USDT 는 초당 여러 번 움직이고 환율은 분당 1\~2회만 움직여서
 ### 왜 환율만 서버를 거치나
 
 빗썸·Pyth·KB 는 `Access-Control-Allow-Origin: *` 라 브라우저가 직접 부를 수 있는데
-**네이버(하나은행)만 CORS 헤더가 없다.** `/api/fx` 는 사실상 그것 하나 때문에 있다.
+**네이버(하나은행)만 CORS 헤더가 없다.** `/api` 는 사실상 그것 하나 때문에 있다.
 
 `Cache-Control: s-maxage=20` 을 붙여 엣지가 캐시하므로 보는 사람이 몇 명이든 상류 호출량은
 늘지 않는다.
@@ -182,7 +182,7 @@ USDT 는 초당 여러 번 움직이고 환율은 분당 1\~2회만 움직여서
   화면엔 에러로 표시된다.
 - `last_yahoo_check` — **이게 문제다.** Yahoo 교차검증의 15분 스로틀이 매 호출 초기화되면
   30초마다 Yahoo 를 때려 429 를 자초한다. 그래서 `get_usd_krw(cross_check=False)` 로 부른다.
-  Yahoo 태그는 콘솔·텔레그램용 표시일 뿐이라 웹에선 없어도 된다. `main.py` 는 기본값
+  Yahoo 태그는 콘솔·텔레그램용 표시일 뿐이라 웹에선 없어도 된다. `bot.py` 는 기본값
   `True` 를 쓰므로 로컬 동작은 그대로다.
 
 ### 죽은 걸 숨기지 않는다
@@ -192,7 +192,7 @@ USDT 는 초당 여러 번 움직이고 환율은 분당 1\~2회만 움직여서
 | 상태 | 화면 |
 |---|---|
 | 빗썸 웹소켓 끊김 | USDT·Gap 흐리게 + `빗썸 연결 끊김` 배지 + 빨간 안내 |
-| `/api/fx` 2회 연속 실패 | USD 흐리게 + `갱신 실패` 배지 + "Gap 을 믿으면 안 됩니다" 안내 |
+| `/api` 2회 연속 실패 | USD 흐리게 + `갱신 실패` 배지 + "Gap 을 믿으면 안 됩니다" 안내 |
 | 환율 `STALE` | `STALE` 배지 + "Gap 변동은 USDT 만 반영" 안내 |
 
 체결이 한동안 없는 건 오류가 아니다. 연결만 살아 있으면 마지막 체결가가 곧 현재가라
@@ -226,27 +226,41 @@ USDT 는 초당 여러 번 움직이고 환율은 분당 1\~2회만 움직여서
 레포를 Vercel 에 import 한다. Root Directory 는 비우고, 프레임워크 프리셋 **Other**,
 Build/Output/Install 명령 전부 비운다. 환경변수도 없다 (`TELEGRAM_*` 는 웹에서 안 쓴다).
 
-`vercel.json` 의 `includeFiles` 가 `config.py` 와 `fx_packages/` 를 함수 번들에 넣어 준다
-(`api/fx.py` 는 기본적으로 자기 파일만 번들된다). `requirements.txt` 는 그대로 쓰이고
-`aiohttp==3.10.11` 은 cp312·cp313 휠이 있어 소스 빌드 없이 설치된다.
+`vercel.json` 은 없다. 파이썬 함수는 **기본적으로 프로젝트의 도달 가능한 파일을 전부** 번들에
+넣으므로 `config.py` 와 `fx_packages/` 를 따로 지정할 필요가 없다 (`includeFiles` 를 넣어
+뒀었는데 불필요했다). `requirements.txt` 는 그대로 쓰이고 `aiohttp==3.10.11` 은 cp312·cp313
+휠이 있어 소스 빌드 없이 설치된다.
 
-### `main.py` 는 배포에서 빼야 한다
+### 파일 이름 두 개가 배포를 좌우한다
 
-Vercel 파이썬 빌더는 **루트의 `main.py` 를 웹 앱 진입점으로 보고** `app`/`application`/
-`handler` 를 찾는다. 여기 `main.py` 는 텔레그램 루프라 그런 게 없어서 이 에러로 빌드가 죽는다:
+Vercel 은 파이썬 진입점을 **정해진 이름·위치에서만** 찾는다: `app.py` · `index.py` ·
+`server.py` · `main.py` · `wsgi.py` · `asgi.py` 를 루트 또는 `src/` · `app/` · `api/` 안에서.
+여기서 두 번 데였다.
+
+**1. 텔레그램 루프는 `main.py` 면 안 된다 → `bot.py`.** 루트의 `main.py` 를 웹 앱으로 보고
+`app`/`application`/`handler` 를 찾다가 죽는다:
 
 ```
 Error: Found main.py but it does not export a top-level "app", "application", or "handler" variable.
 ```
 
-에러가 제안하는 `pyproject.toml` 의 `[tool.vercel] entrypoint` 는 **쓰지 않는다.** 그건
-`api.fx:handler` 를 전체 앱의 단일 진입점으로 만드는 건데, 우리 `handler` 는 라우터가 아니라
-엔드포인트 하나짜리라 `index.html` 정적 서빙이 깨진다.
+`.vercelignore` 에 넣는 걸로는 안 된다 — 넣어 보니 `Removed 4 ignored files ... /main.py`
+까지는 되는데 그 다음 단계에서 여전히 걸렸다. 이름 자체를 바꿔야 한다.
 
-대신 `.vercelignore` 로 `main.py` 를 업로드에서 뺀다. 애초에 웹 배포에 필요 없는 파일이고,
-이걸 빼야 `api/` + 정적 파일 배치가 제대로 잡힌다. `telegram_alert.py` 와
-`bithumb_packages/` 도 같은 이유로 뺀다 — `api/fx.py` 의 의존성은 `config.py` 와
-`fx_packages/` 뿐이다.
+**2. 함수 파일은 `api/fx.py` 면 안 된다 → `api/index.py`.** `fx` 는 위 목록에 없는 이름이라,
+빌드 로그가 후보로 집어주면서도 진입점으로는 못 쓴다:
+
+```
+Error: No python entrypoint found in default locations, but found potential entrypoints:
+  api/fx.py (variable: handler)
+```
+
+그래서 엔드포인트 경로가 `/api/fx` 가 아니라 **`/api`** 다.
+
+에러가 제안하는 `pyproject.toml` 의 `[tool.vercel] entrypoint` 는 **쓰지 않았다.** 그건
+지정한 변수를 앱 전체의 단일 진입점으로 만드는 건데, 이 `handler` 는 라우터가 아니라
+엔드포인트 하나짜리 `BaseHTTPRequestHandler` 라 `index.html` 정적 서빙이 위태로워진다.
+파일 이름만 규칙에 맞추면 그런 위험 없이 끝난다.
 
 로컬 확인은 `vercel dev`.
 
@@ -271,12 +285,12 @@ Error: Found main.py but it does not export a top-level "app", "application", or
 ## 구조
 
 ```
-main.py                     1분 루프 · 메시지 포맷 · print + telegram
+bot.py                      1분 루프 · 메시지 포맷 · print + telegram (main.py 면 안 된다)
 config.py                   .env 로딩 + 상수
 telegram_alert.py           전송 (429 Retry-After, 401 토큰 지문 로깅)
-index.html                  웹 대시보드 (빗썸 웹소켓 + /api/fx 폴링)
-api/fx.py                   Vercel 서버리스 — get_usd_krw(cross_check=False)
-vercel.json                 함수 번들에 config.py·fx_packages 포함
+index.html                  웹 대시보드 (빗썸 웹소켓 + /api 폴링)
+api/index.py                Vercel 서버리스 /api — get_usd_krw(cross_check=False)
+.vercelignore               로컬 전용 파일을 함수 번들에서 제외
 bithumb_packages/
   bithumb_api.py            /v1/ticker 의 trade_price
 fx_packages/

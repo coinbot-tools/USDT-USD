@@ -171,7 +171,7 @@
 (() => {
   "use strict";
 
-  const FX_URL = "/api/fx";
+  const FX_URL = "/api";   // api/index.py — see that file for why it is not api/fx.py
   const FX_INTERVAL = 30_000;
   // Two misses (~60s) before we call the rate untrustworthy. One blip is not worth a
   // scary badge, but silently showing a dead number on a monitoring screen is worse.
