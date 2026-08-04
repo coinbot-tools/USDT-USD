@@ -151,6 +151,60 @@ KB 는 매 틱 Pyth 와 (그것도 3.0원이 아니라 2.0원 기준으로) 대�
 15분 간격인 이유는 매분 부르면 429 제한을 태워서 정작 폴백이 필요할 때 실패하기 때문이다.
 오라클 피드 이상은 한 틱짜리 잡음이 아니라 지속되는 현상이라 15분 간격으로도 충분히 잡힌다.
 
+## 웹 (Vercel)
+
+`index.html` 을 열어 두면 새로고침 없이 계속 움직인다. 로컬 텔레그램 루프와는 별개로 돌아간다.
+
+USDT 는 초당 여러 번 움직이고 환율은 분당 1\~2회만 움직여서 **두 레그를 분리했다.**
+
+```
+브라우저 ──웹소켓(직접)──> 빗썸                       USDT, 틱 단위
+        └─fetch 30초──> /api/fx ──> 하나은행·KB·Pyth   USD
+        Gap = USDT − USD  (브라우저에서 뺄셈)
+```
+
+소스 선택·정지 판정 같은 로직은 **전부 파이썬에 그대로** 있다. JS 로 넘어간 건 뺄셈 한 줄뿐이다.
+
+### 왜 환율만 서버를 거치나
+
+빗썸·Pyth·KB 는 `Access-Control-Allow-Origin: *` 라 브라우저가 직접 부를 수 있는데
+**네이버(하나은행)만 CORS 헤더가 없다.** `/api/fx` 는 사실상 그것 하나 때문에 있다.
+
+`Cache-Control: s-maxage=20` 을 붙여 엣지가 캐시하므로 보는 사람이 몇 명이든 상류 호출량은
+늘지 않는다.
+
+### 서버리스에서 `_state` 가 사라지는 문제
+
+`usd_krw.py` 의 `_state` 는 호출 간에 유지되지 않는다. 둘 중 하나는 그냥 넘어가지만 하나는 아니다.
+
+- `last_good` — STALE 폴백에서만 쓰인다. `candidates` 에 매번 새로 받은 (정지된) 호가가 있어
+  `max()` 는 그대로 동작한다. 네이버와 Pyth 가 **동시에** 네트워크 실패할 때만 `None` 이 나가고
+  화면엔 에러로 표시된다.
+- `last_yahoo_check` — **이게 문제다.** Yahoo 교차검증의 15분 스로틀이 매 호출 초기화되면
+  30초마다 Yahoo 를 때려 429 를 자초한다. 그래서 `get_usd_krw(cross_check=False)` 로 부른다.
+  Yahoo 태그는 콘솔·텔레그램용 표시일 뿐이라 웹에선 없어도 된다. `main.py` 는 기본값
+  `True` 를 쓰므로 로컬 동작은 그대로다.
+
+### 죽은 걸 숨기지 않는다
+
+모니터링 화면이라 **옛날 숫자를 조용히 보여주는 게 제일 나쁘다.** 그래서:
+
+| 상태 | 화면 |
+|---|---|
+| 빗썸 웹소켓 끊김 | USDT·Gap 흐리게 + `빗썸 연결 끊김` 배지 + 빨간 안내. 지수 백오프로 재연결 |
+| `/api/fx` 2회 연속 실패 | USD 흐리게 + `갱신 실패` 배지 + "Gap 을 믿으면 안 됩니다" 안내 |
+| 환율 `STALE` | `STALE` 배지 + "Gap 변동은 USDT 만 반영" 안내 |
+
+탭을 백그라운드에 두면 소켓이 끊기므로 `visibilitychange` 에서 재연결하고 환율도 다시 받는다.
+
+### 배포
+
+레포를 Vercel 에 import 한다. 프레임워크 프리셋 **Other**, 빌드 명령 없음.
+`vercel.json` 의 `includeFiles` 가 `config.py` 와 `fx_packages/` 를 함수 번들에 넣어 준다
+(`api/fx.py` 는 기본적으로 자기 파일만 번들된다). `requirements.txt` 는 그대로 쓰인다.
+
+로컬 확인은 `vercel dev`.
+
 ## 설정 (`config.py`)
 
 | 상수 | 기본값 | 설명 |
@@ -175,6 +229,9 @@ KB 는 매 틱 Pyth 와 (그것도 3.0원이 아니라 2.0원 기준으로) 대�
 main.py                     1분 루프 · 메시지 포맷 · print + telegram
 config.py                   .env 로딩 + 상수
 telegram_alert.py           전송 (429 Retry-After, 401 토큰 지문 로깅)
+index.html                  웹 대시보드 (빗썸 웹소켓 + /api/fx 폴링)
+api/fx.py                   Vercel 서버리스 — get_usd_krw(cross_check=False)
+vercel.json                 함수 번들에 config.py·fx_packages 포함
 bithumb_packages/
   bithumb_api.py            /v1/ticker 의 trade_price
 fx_packages/

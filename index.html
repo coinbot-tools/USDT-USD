@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>USDT · USD Gap</title>
+<style>
+  :root {
+    --bg: #fbfbfd;
+    --fg: #16171a;
+    --muted: #86868b;
+    --line: #e4e4e8;
+    --card: #fff;
+    --up: #d8264f;
+    --down: #1e63d0;
+    --warn-bg: #fff6e5;
+    --warn-fg: #8a5a00;
+    --err-bg: #fdecef;
+    --err-fg: #b3123a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d0e11;
+      --fg: #f2f2f4;
+      --muted: #8b8b93;
+      --line: #24262c;
+      --card: #16181d;
+      --up: #ff5c7c;
+      --down: #5c9dff;
+      --warn-bg: #2c2313;
+      --warn-fg: #ffca62;
+      --err-bg: #2d1419;
+      --err-fg: #ff7b96;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo",
+                 "Segoe UI", Roboto, sans-serif;
+  }
+  .card {
+    width: 100%;
+    max-width: 460px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 26px 24px 18px;
+  }
+  h1 {
+    margin: 0 0 22px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 0;
+  }
+  .row + .row { border-top: 1px solid var(--line); }
+  .label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: .04em;
+  }
+  .value {
+    font-size: 30px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.02em;
+    transition: opacity .2s;
+  }
+  .gap { padding-top: 16px; }
+  .gap .value { font-size: 46px; font-weight: 700; }
+  .gap .value.pos { color: var(--up); }
+  .gap .value.neg { color: var(--down); }
+  .right { text-align: right; }
+  .meta {
+    display: block;
+    margin-top: 5px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+  .stale-value { opacity: .35; }
+  .badges { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; margin-top: 6px; }
+  .badge {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--line);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .badge.warn { background: var(--warn-bg); color: var(--warn-fg); }
+  .badge.err  { background: var(--err-bg);  color: var(--err-fg); }
+  .notice {
+    margin: 14px 0 0;
+    padding: 9px 11px;
+    border-radius: 9px;
+    font-size: 12px;
+    line-height: 1.5;
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+  }
+  .notice.err { background: var(--err-bg); color: var(--err-fg); }
+  .notice[hidden] { display: none; }
+  footer {
+    margin-top: 16px;
+    padding-top: 11px;
+    border-top: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  @keyframes flash { from { background: color-mix(in srgb, currentColor 13%, transparent); } }
+  .flash { animation: flash .45s ease-out; border-radius: 7px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Bithumb USDT/KRW − USD/KRW</h1>
+
+  <div class="row">
+    <span class="label">USD</span>
+    <div class="right">
+      <span class="value" id="usd-value">—</span>
+      <div class="badges" id="usd-badges"></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <span class="label">USDT</span>
+    <div class="right">
+      <span class="value" id="usdt-value">—</span>
+      <div class="badges" id="usdt-badges"></div>
+    </div>
+  </div>
+
+  <div class="row gap">
+    <span class="label">GAP</span>
+    <span class="value" id="gap-value">—</span>
+  </div>
+
+  <p class="notice" id="notice" hidden></p>
+
+  <footer>
+    <span id="fx-age">환율 —</span>
+    <span id="tick-age">체결 —</span>
+  </footer>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const FX_URL = "/api/fx";
+  const FX_INTERVAL = 30_000;
+  // Two misses (~60s) before we call the rate untrustworthy. One blip is not worth a
+  // scary badge, but silently showing a dead number on a monitoring screen is worse.
+  const FX_FAIL_LIMIT = 2;
+  const WS_URL = "wss://ws-api.bithumb.com/websocket/v1";
+  const WS_PING = 60_000;
+  const WS_SILENT_LIMIT = 90_000;
+
+  const fx = { rate: null, source: null, stale: false, fetchedAt: 0, fails: 0, loaded: false };
+  const tick = { price: null, at: 0, open: false };
+
+  const $ = (id) => document.getElementById(id);
+  const num = (v) => v.toLocaleString("ko-KR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const ago = (ms) => {
+    const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (s < 5) return "방금 전";
+    if (s < 60) return `${s}초 전`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}분 전`;
+    return `${Math.floor(m / 60)}시간 ${m % 60}분 전`;
+  };
+
+  const badge = (text, kind) => `<span class="badge${kind ? " " + kind : ""}">${text}</span>`;
+
+  let lastGap = null;
+  function render() {
+    const fxDead = fx.fails >= FX_FAIL_LIMIT;
+    const tickDead = !tick.open || (tick.at && Date.now() - tick.at > WS_SILENT_LIMIT);
+
+    // --- USD
+    const usdEl = $("usd-value");
+    usdEl.textContent = fx.rate === null ? "—" : num(fx.rate);
+    usdEl.classList.toggle("stale-value", fxDead || fx.stale);
+
+    const usdBadges = [];
+    if (fx.source) usdBadges.push(badge(fx.source));
+    if (fx.stale) usdBadges.push(badge("STALE", "warn"));
+    if (fxDead) usdBadges.push(badge("갱신 실패", "err"));
+    else if (!fx.loaded) usdBadges.push(badge("불러오는 중"));
+    $("usd-badges").innerHTML = usdBadges.join("");
+
+    // --- USDT
+    const usdtEl = $("usdt-value");
+    usdtEl.textContent = tick.price === null ? "—" : num(tick.price);
+    usdtEl.classList.toggle("stale-value", tickDead);
+    $("usdt-badges").innerHTML = tickDead
+      ? badge(tick.open ? "빗썸 수신 끊김" : "빗썸 연결 끊김", "err")
+      : badge("빗썸 실시간");
+
+    // --- Gap
+    const gapEl = $("gap-value");
+    if (fx.rate === null || tick.price === null) {
+      gapEl.textContent = "—";
+      gapEl.className = "value";
+    } else {
+      const gap = tick.price - fx.rate;
+      gapEl.textContent = (gap >= 0 ? "+" : "−") + num(Math.abs(gap));
+      gapEl.className = "value " + (gap >= 0 ? "pos" : "neg");
+      gapEl.classList.toggle("stale-value", fxDead || tickDead);
+      if (lastGap !== null && Math.abs(gap - lastGap) > 1e-9) {
+        gapEl.classList.remove("flash");
+        void gapEl.offsetWidth;
+        gapEl.classList.add("flash");
+      }
+      lastGap = gap;
+    }
+
+    // --- notice
+    const el = $("notice");
+    if (fxDead) {
+      el.className = "notice err";
+      el.textContent = "환율을 가져오지 못하고 있습니다. 아래 USD 는 마지막으로 받은 값이라 Gap 을 믿으면 안 됩니다.";
+      el.hidden = false;
+    } else if (fx.stale) {
+      el.className = "notice";
+      el.textContent = "환율 시장이 닫혀 USD 가 고정돼 있습니다. Gap 이 움직여도 그건 USDT 쪽 변동만 반영한 것입니다.";
+      el.hidden = false;
+    } else if (tickDead) {
+      el.className = "notice err";
+      el.textContent = "빗썸 실시간 체결이 끊겼습니다. 재연결을 시도하는 중입니다.";
+      el.hidden = false;
+    } else {
+      el.hidden = true;
+    }
+
+    $("fx-age").textContent = fx.fetchedAt ? `환율 ${ago(fx.fetchedAt)}` : "환율 —";
+    $("tick-age").textContent = tick.at ? `체결 ${ago(tick.at)}` : "체결 —";
+  }
+
+  // ---------- FX leg: poll the serverless function ----------
+  async function pollFx() {
+    try {
+      const res = await fetch(FX_URL, { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const d = await res.json();
+      if (typeof d.rate !== "number") throw new Error("bad payload");
+      fx.rate = d.rate;
+      fx.source = d.source;
+      fx.stale = !!d.stale;
+      if (d.note) fx.source = `${d.source}, ${d.note}`;
+      fx.fetchedAt = Date.now();
+      fx.fails = 0;
+      fx.loaded = true;
+    } catch (err) {
+      fx.fails += 1;
+      fx.loaded = true;
+      console.warn("fx poll failed:", err);
+    }
+    render();
+  }
+
+  // ---------- USDT leg: Bithumb public websocket ----------
+  let ws = null, retry = 0, pingTimer = null;
+
+  function connect() {
+    try { ws = new WebSocket(WS_URL); } catch (e) { return scheduleReconnect(); }
+    ws.binaryType = "blob";
+
+    ws.onopen = () => {
+      retry = 0;
+      tick.open = true;
+      ws.send(JSON.stringify([
+        { ticket: "usdt-usd-gap-" + Math.random().toString(36).slice(2, 9) },
+        { type: "ticker", codes: ["KRW-USDT"] },
+        { format: "DEFAULT" },
+      ]));
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => { if (ws?.readyState === 1) ws.send("PING"); }, WS_PING);
+      render();
+    };
+
+    ws.onmessage = async (ev) => {
+      try {
+        // Bithumb sends binary frames; in a browser that surfaces as a Blob.
+        const raw = ev.data instanceof Blob ? await ev.data.text() : String(ev.data);
+        if (raw === "PONG" || raw.includes('"status"')) return;
+        const d = JSON.parse(raw);
+        const price = d.trade_price ?? d.tp;
+        if (typeof price !== "number") return;
+        tick.price = price;
+        tick.at = Date.now();
+        render();
+      } catch (e) { /* a malformed frame is not worth tearing the socket down */ }
+    };
+
+    ws.onclose = () => { tick.open = false; clearInterval(pingTimer); render(); scheduleReconnect(); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  }
+
+  function scheduleReconnect() {
+    const delay = Math.min(30_000, 1000 * 2 ** retry++);
+    setTimeout(connect, delay);
+  }
+
+  // A backgrounded tab gets its socket dropped; revive it as soon as we are looked at.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (!ws || ws.readyState > 1) { retry = 0; connect(); }
+    if (Date.now() - fx.fetchedAt > FX_INTERVAL) pollFx();
+  });
+
+  connect();
+  pollFx();
+  setInterval(pollFx, FX_INTERVAL);
+  setInterval(render, 1000);   // keeps the "N초 전" labels and dead-feed detection honest
+  render();
+})();
+</script>
+</body>
+</html>

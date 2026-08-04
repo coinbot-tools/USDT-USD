@@ -84,12 +84,17 @@ async def _cross_check(rate: float) -> Optional[str]:
     return None
 
 
-async def get_usd_krw() -> Optional[Dict[str, object]]:
+async def get_usd_krw(cross_check: bool = True) -> Optional[Dict[str, object]]:
     """Resolve USD/KRW from 하나은행 first, then KB국민은행, then Pyth, then Yahoo.
 
     Returns {"rate", "source", "at", "stale", "note"} or None if no source has ever
     produced a value. A stale result is normal at night (06:00-07:00 KST) and on
     weekends, when the FX market itself is closed.
+
+    Pass cross_check=False from a serverless caller. The Yahoo cross-check throttles
+    itself through _state, which does not survive between invocations there, so every
+    call would look like the first one and hammer Yahoo into a 429. It only ever adds a
+    display tag, so dropping it costs nothing outside the long-running loop.
     """
     naver, kb, pyth = await asyncio.gather(
         fetch_naver_usdkrw(), fetch_kb_usdkrw(), fetch_pyth_usdkrw()
@@ -109,7 +114,7 @@ async def get_usd_krw() -> Optional[Dict[str, object]]:
         return _adopt({**kb, "at": datetime.now(timezone.utc)})
 
     if _is_usable(pyth):
-        return _adopt(pyth, note=await _cross_check(pyth["rate"]))
+        return _adopt(pyth, note=await _cross_check(pyth["rate"]) if cross_check else None)
 
     # 하나은행, KB and Pyth are all frozen or unreachable, so Yahoo earns its call.
     yahoo = await fetch_yahoo_usdkrw()
