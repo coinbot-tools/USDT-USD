@@ -54,6 +54,26 @@ def _adopt(quote: Dict[str, object], note: Optional[str] = None) -> Dict[str, ob
     return result
 
 
+def _pick(
+    naver: Optional[Dict[str, object]],
+    kb: Optional[Dict[str, object]],
+    pyth: Optional[Dict[str, object]],
+) -> Optional[Dict[str, object]]:
+    """하나은행 → KB국민은행 → Pyth priority. None when all three are frozen."""
+    if _is_usable(naver):
+        return naver
+
+    if _kb_is_usable(kb, pyth):
+        # Agreement with a live Pyth is what just established this rate is current, so
+        # stamping `at` here is an honest record of when we confirmed it.
+        return {**kb, "at": datetime.now(timezone.utc)}
+
+    if _is_usable(pyth):
+        return pyth
+
+    return None
+
+
 async def _cross_check(rate: float) -> Optional[str]:
     """Compare an adopted Pyth rate against Yahoo.
 
@@ -105,16 +125,13 @@ async def get_usd_krw(cross_check: bool = True) -> Optional[Dict[str, object]]:
     # contest over which frozen value was published most recently.
     candidates = [quote for quote in (naver, pyth) if quote is not None]
 
-    if _is_usable(naver):
-        return _adopt(naver)
-
-    if _kb_is_usable(kb, pyth):
-        # Agreement with a live Pyth is what just established this rate is current, so
-        # stamping `at` here is an honest record of when we confirmed it.
-        return _adopt({**kb, "at": datetime.now(timezone.utc)})
-
-    if _is_usable(pyth):
-        return _adopt(pyth, note=await _cross_check(pyth["rate"]) if cross_check else None)
+    picked = _pick(naver, kb, pyth)
+    if picked is not None:
+        # Yahoo only ever cross-checks the oracle feed, never a bank's published rate.
+        note = None
+        if picked["source"] == "Pyth" and cross_check:
+            note = await _cross_check(picked["rate"])
+        return _adopt(picked, note=note)
 
     # 하나은행, KB and Pyth are all frozen or unreachable, so Yahoo earns its call.
     yahoo = await fetch_yahoo_usdkrw()
@@ -134,3 +151,51 @@ async def get_usd_krw(cross_check: bool = True) -> Optional[Dict[str, object]]:
 
     freshest = max(stale_pool, key=lambda quote: quote["at"])
     return {**freshest, "stale": True, "note": None}
+
+
+def _describe(
+    source: str, quote: Optional[Dict[str, object]], live: bool
+) -> Dict[str, object]:
+    """One row of the web view. Keeps its slot even when the fetch failed."""
+    at = quote.get("at") if quote else None
+    return {
+        "source": source,
+        "rate": quote["rate"] if quote else None,
+        "at": at.isoformat() if at else None,
+        "live": live,
+    }
+
+
+async def get_all_usd_krw() -> Dict[str, object]:
+    """Every source at once, plus which one get_usd_krw would adopt. For the web view.
+
+    Seeing 하나은행 frozen while KB and Pyth keep moving is the point, so all three rows
+    are always present — a source that failed to fetch keeps its slot with a null rate.
+
+    Unlike get_usd_krw this never calls Yahoo. Yahoo throttles itself through _state,
+    which does not survive between serverless invocations, so it would be hit on every
+    request; and in the windows where all three of these are frozen Yahoo is frozen too.
+    """
+    naver, kb, pyth = await asyncio.gather(
+        fetch_naver_usdkrw(), fetch_kb_usdkrw(), fetch_pyth_usdkrw()
+    )
+
+    picked = _pick(naver, kb, pyth)
+    stale = picked is None
+
+    if stale:
+        # Same rule as get_usd_krw's stale fallback: freshest publish time wins, and KB
+        # sits it out because it has no `at` to compare.
+        pool = [quote for quote in (naver, pyth) if quote is not None]
+        picked = max(pool, key=lambda quote: quote["at"]) if pool else None
+
+    return {
+        "adopted": picked["source"] if picked else None,
+        "rate": picked["rate"] if picked else None,
+        "stale": stale,
+        "sources": [
+            _describe("하나은행", naver, _is_usable(naver)),
+            _describe("KB국민은행", kb, _kb_is_usable(kb, pyth)),
+            _describe("Pyth", pyth, _is_usable(pyth)),
+        ],
+    }

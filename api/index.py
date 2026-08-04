@@ -24,24 +24,19 @@ from http.server import BaseHTTPRequestHandler
 # file by default, so those ship without any vercel.json entry.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fx_packages.usd_krw import get_usd_krw  # noqa: E402
+from fx_packages.usd_krw import get_all_usd_krw  # noqa: E402
 
 
 def _payload():
-    # cross_check=False: the Yahoo throttle lives in module state that does not survive
-    # between invocations here. See get_usd_krw's docstring.
-    usd = asyncio.run(get_usd_krw(cross_check=False))
+    # get_all_usd_krw rather than get_usd_krw: the page shows 하나은행, KB and Pyth side
+    # by side, and it already serialises `at` and skips the Yahoo cross-check that has no
+    # working throttle here.
+    usd = asyncio.run(get_all_usd_krw())
 
-    if usd is None:
+    if usd["adopted"] is None:
         return 503, {"error": "no USD/KRW source available"}
 
-    return 200, {
-        "rate": usd["rate"],
-        "source": usd["source"],
-        "stale": usd["stale"],
-        "note": usd["note"],
-        "at": usd["at"].isoformat(),
-    }
+    return 200, usd
 
 
 class handler(BaseHTTPRequestHandler):
