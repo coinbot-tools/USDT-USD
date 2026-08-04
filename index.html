@@ -176,12 +176,16 @@
   // Two misses (~60s) before we call the rate untrustworthy. One blip is not worth a
   // scary badge, but silently showing a dead number on a monitoring screen is worse.
   const FX_FAIL_LIMIT = 2;
+
   const WS_URL = "wss://ws-api.bithumb.com/websocket/v1";
-  const WS_PING = 60_000;
-  const WS_SILENT_LIMIT = 90_000;
+  const WS_PING = 15_000;          // keepalive; the PONG coming back doubles as proof of life
+  const WS_OPEN_TIMEOUT = 7_000;   // a socket can sit in CONNECTING forever on a bad network
+  const WS_SILENT_LIMIT = 35_000;  // no frame at all => half-open, tear it down ourselves
+  const WS_BACKOFF_MAX = 5_000;
 
   const fx = { rate: null, source: null, stale: false, fetchedAt: 0, fails: 0, loaded: false };
-  const tick = { price: null, at: 0, open: false };
+  const tick = { price: null, at: 0 };
+  const link = { open: false, lastFrameAt: 0 };
 
   const $ = (id) => document.getElementById(id);
   const num = (v) => v.toLocaleString("ko-KR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -199,7 +203,10 @@
   let lastGap = null;
   function render() {
     const fxDead = fx.fails >= FX_FAIL_LIMIT;
-    const tickDead = !tick.open || (tick.at && Date.now() - tick.at > WS_SILENT_LIMIT);
+    // The link being up is what makes the price trustworthy. A quiet market with no
+    // recent trade is not a fault — the last trade price is still the market price — so
+    // trade recency belongs in the footer, not in a warning.
+    const tickDead = !link.open;
 
     // --- USD
     const usdEl = $("usd-value");
@@ -218,7 +225,7 @@
     usdtEl.textContent = tick.price === null ? "—" : num(tick.price);
     usdtEl.classList.toggle("stale-value", tickDead);
     $("usdt-badges").innerHTML = tickDead
-      ? badge(tick.open ? "빗썸 수신 끊김" : "빗썸 연결 끊김", "err")
+      ? badge("빗썸 연결 끊김", "err")
       : badge("빗썸 실시간");
 
     // --- Gap
@@ -284,30 +291,66 @@
   }
 
   // ---------- USDT leg: Bithumb public websocket ----------
-  let ws = null, retry = 0, pingTimer = null;
+  // This socket drops a lot, so every path back to connect() is deliberate: a clean
+  // close, a connect that never completes, a half-open link that stopped sending, the
+  // tab coming back to the foreground, and the network coming back.
+  let ws = null, retry = 0, pingTimer = null, openTimer = null;
+
+  function teardown() {
+    clearInterval(pingTimer); pingTimer = null;
+    clearTimeout(openTimer); openTimer = null;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+      try { ws.close(); } catch (e) {}
+      ws = null;
+    }
+    link.open = false;
+  }
 
   function connect() {
+    // Five different triggers call this, so without a guard they would stack sockets.
+    if (ws && ws.readyState <= 1) return;
+    teardown();
+
     try { ws = new WebSocket(WS_URL); } catch (e) { return scheduleReconnect(); }
     ws.binaryType = "blob";
 
+    // CONNECTING never times out on its own, and a socket stuck there fires no events.
+    openTimer = setTimeout(() => {
+      if (ws && ws.readyState === 0) { teardown(); scheduleReconnect(); }
+    }, WS_OPEN_TIMEOUT);
+
     ws.onopen = () => {
-      retry = 0;
-      tick.open = true;
+      clearTimeout(openTimer); openTimer = null;
+      link.open = true;
+      link.lastFrameAt = Date.now();
       ws.send(JSON.stringify([
         { ticket: "usdt-usd-gap-" + Math.random().toString(36).slice(2, 9) },
         { type: "ticker", codes: ["KRW-USDT"] },
         { format: "DEFAULT" },
       ]));
-      clearInterval(pingTimer);
-      pingTimer = setInterval(() => { if (ws?.readyState === 1) ws.send("PING"); }, WS_PING);
+
+      pingTimer = setInterval(() => {
+        if (!ws || ws.readyState !== 1) return;
+        // A half-open socket stays readyState 1 and never fires onclose, so silence is
+        // the only symptom. PONG replies keep this honest even when nothing is trading.
+        if (Date.now() - link.lastFrameAt > WS_SILENT_LIMIT) {
+          teardown(); render(); connect();
+          return;
+        }
+        try { ws.send("PING"); } catch (e) {}
+      }, WS_PING);
+
       render();
     };
 
     ws.onmessage = async (ev) => {
+      link.lastFrameAt = Date.now();  // any frame, PONG included, proves the link is up
+      retry = 0;                      // only a real frame counts as a healthy connection
       try {
         // Bithumb sends binary frames; in a browser that surfaces as a Blob.
         const raw = ev.data instanceof Blob ? await ev.data.text() : String(ev.data);
-        if (raw === "PONG" || raw.includes('"status"')) return;
+        if (raw === "PONG" || raw[0] !== "{") return;
         const d = JSON.parse(raw);
         const price = d.trade_price ?? d.tp;
         if (typeof price !== "number") return;
@@ -317,21 +360,28 @@
       } catch (e) { /* a malformed frame is not worth tearing the socket down */ }
     };
 
-    ws.onclose = () => { tick.open = false; clearInterval(pingTimer); render(); scheduleReconnect(); };
-    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    ws.onclose = () => { teardown(); render(); scheduleReconnect(); };
+    ws.onerror = () => { /* onclose always follows, and that is where recovery lives */ };
   }
 
   function scheduleReconnect() {
-    const delay = Math.min(30_000, 1000 * 2 ** retry++);
+    // The first retry after a healthy connection is immediate. A drop is usually a blip
+    // and the screen should not go dark for a whole second waiting to find that out.
+    const delay = retry === 0 ? 0 : Math.min(WS_BACKOFF_MAX, 250 * 2 ** retry);
+    retry++;
     setTimeout(connect, delay);
   }
 
-  // A backgrounded tab gets its socket dropped; revive it as soon as we are looked at.
+  // A backgrounded tab gets its socket dropped; revive it the moment we are looked at.
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") return;
-    if (!ws || ws.readyState > 1) { retry = 0; connect(); }
+    retry = 0;
+    connect();
     if (Date.now() - fx.fetchedAt > FX_INTERVAL) pollFx();
   });
+
+  // Coming back from a dead network, or off a captive portal / VPN flip.
+  window.addEventListener("online", () => { retry = 0; connect(); pollFx(); });
 
   connect();
   pollFx();
