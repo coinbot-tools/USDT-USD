@@ -1,0 +1,12 @@
+# Vercel 의 파이썬 빌더는 루트의 main.py 를 웹 앱 진입점으로 보고 app/application/handler
+# 를 찾는다. 여기 main.py 는 텔레그램 루프라 그런 게 없어서 빌드가 죽는다. 애초에 웹 배포에
+# 필요 없는 파일이라 업로드에서 빼는 게 맞다. 이걸 빼야 api/ + 정적 파일 배치가 제대로 잡힌다.
+main.py
+
+# 마찬가지로 로컬 루프 전용. api/fx.py 는 config.py 와 fx_packages/ 만 쓴다.
+telegram_alert.py
+bithumb_packages/
+
+__pycache__/
+*.py[cod]
+.env

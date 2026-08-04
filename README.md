@@ -223,9 +223,30 @@ USDT 는 초당 여러 번 움직이고 환율은 분당 1\~2회만 움직여서
 
 ### 배포
 
-레포를 Vercel 에 import 한다. 프레임워크 프리셋 **Other**, 빌드 명령 없음.
+레포를 Vercel 에 import 한다. Root Directory 는 비우고, 프레임워크 프리셋 **Other**,
+Build/Output/Install 명령 전부 비운다. 환경변수도 없다 (`TELEGRAM_*` 는 웹에서 안 쓴다).
+
 `vercel.json` 의 `includeFiles` 가 `config.py` 와 `fx_packages/` 를 함수 번들에 넣어 준다
-(`api/fx.py` 는 기본적으로 자기 파일만 번들된다). `requirements.txt` 는 그대로 쓰인다.
+(`api/fx.py` 는 기본적으로 자기 파일만 번들된다). `requirements.txt` 는 그대로 쓰이고
+`aiohttp==3.10.11` 은 cp312·cp313 휠이 있어 소스 빌드 없이 설치된다.
+
+### `main.py` 는 배포에서 빼야 한다
+
+Vercel 파이썬 빌더는 **루트의 `main.py` 를 웹 앱 진입점으로 보고** `app`/`application`/
+`handler` 를 찾는다. 여기 `main.py` 는 텔레그램 루프라 그런 게 없어서 이 에러로 빌드가 죽는다:
+
+```
+Error: Found main.py but it does not export a top-level "app", "application", or "handler" variable.
+```
+
+에러가 제안하는 `pyproject.toml` 의 `[tool.vercel] entrypoint` 는 **쓰지 않는다.** 그건
+`api.fx:handler` 를 전체 앱의 단일 진입점으로 만드는 건데, 우리 `handler` 는 라우터가 아니라
+엔드포인트 하나짜리라 `index.html` 정적 서빙이 깨진다.
+
+대신 `.vercelignore` 로 `main.py` 를 업로드에서 뺀다. 애초에 웹 배포에 필요 없는 파일이고,
+이걸 빼야 `api/` + 정적 파일 배치가 제대로 잡힌다. `telegram_alert.py` 와
+`bithumb_packages/` 도 같은 이유로 뺀다 — `api/fx.py` 의 의존성은 `config.py` 와
+`fx_packages/` 뿐이다.
 
 로컬 확인은 `vercel dev`.
 
