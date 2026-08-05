@@ -133,42 +133,23 @@
   @keyframes flash { from { background: color-mix(in srgb, currentColor 13%, transparent); } }
   .flash { animation: flash .45s ease-out; border-radius: 7px; }
 
-  /* source-by-source comparison */
-  .compare { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
-  .compare-head {
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: .08em;
-    text-transform: uppercase;
-    color: var(--muted);
-    margin-bottom: 8px;
-  }
-  .src {
+  /* The three sources, folded into the USD row. Two grid columns rather than one text run
+     per source: a source that failed prints "—" instead of a rate, and that shorter cell
+     would drag its name out of line. */
+  .srcline {
     display: grid;
-    grid-template-columns: 1fr auto auto;
-    align-items: baseline;
-    gap: 10px;
-    padding: 5px 0;
-    font-size: 15px;
+    grid-template-columns: auto auto;
+    justify-content: end;
+    justify-items: end;
+    gap: 3px 7px;
+    margin-top: 7px;
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
-  }
-  .src-name { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
-  .src-rate { text-align: right; font-weight: 600; }
-  .src-gap  { text-align: right; font-weight: 600; min-width: 4.6em; }
-  .src-gap.pos { color: var(--up); }
-  .src-gap.neg { color: var(--down); }
-  .src.dim .src-rate, .src.dim .src-gap { opacity: .35; }
-  .tag {
-    font-size: 9px;
-    font-weight: 600;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: var(--line);
     color: var(--muted);
     white-space: nowrap;
   }
-  .tag.on { background: color-mix(in srgb, var(--down) 20%, transparent); color: var(--down); }
-  .tag.err { background: var(--err-bg); color: var(--err-fg); }
+  .srcline .on  { color: var(--fg); font-weight: 600; }   /* 채택 */
+  .srcline .dim { opacity: .4; }                          /* 정지 · 실패 · 폴링 실패 */
 </style>
 </head>
 <body>
@@ -180,6 +161,7 @@
     <div class="right">
       <span class="value" id="usd-value">—</span>
       <div class="badges" id="usd-badges"></div>
+      <div class="srcline" id="usd-sources"></div>
     </div>
   </div>
 
@@ -194,11 +176,6 @@
   <div class="row gap">
     <span class="label">GAP</span>
     <span class="value" id="gap-value">—</span>
-  </div>
-
-  <div class="compare">
-    <div class="compare-head">소스별 환율 · Gap</div>
-    <div id="sources"></div>
   </div>
 
   <p class="notice" id="notice" hidden></p>
@@ -241,31 +218,29 @@
   };
 
   const badge = (text, kind) => `<span class="badge${kind ? " " + kind : ""}">${text}</span>`;
-  const tag = (text, kind) => `<span class="tag${kind ? " " + kind : ""}">${text}</span>`;
 
   const signed = (v) => (v >= 0 ? "+" : "−") + num(Math.abs(v));
 
-  // One row per source, always all three. A source that went quiet keeps its slot dimmed
-  // rather than vanishing — watching 하나은행 freeze while KB and Pyth keep moving is the
-  // reason this block exists, and a list that changes length hides exactly that.
+  // Short labels for the line under the USD value. KB is "KB FX" after the endpoint it
+  // comes from (KB Star FX), which is also what tells it apart from 하나 at a glance —
+  // both are bank 매매기준율 and the numbers sit within a won of each other.
+  const SHORT = { "하나은행": "하나", "KB국민은행": "KB FX", "Pyth": "Pyth" };
+
+  // The three sources folded into one line under the USD value, rate only — the Gap that
+  // matters is the hero one, and a second set of Gaps next to it only muddies which number
+  // you are looking at. A source that went quiet keeps its slot dimmed rather than
+  // vanishing: watching 하나은행 freeze while KB and Pyth keep moving is the reason this
+  // line exists, and a list that changes length hides exactly that.
   function renderSources() {
-    if (!fx.sources.length) { $("sources").innerHTML = ""; return; }
+    const dead = fx.fails >= FX_FAIL_LIMIT;
 
-    $("sources").innerHTML = fx.sources.map((s) => {
-      const tags = [];
-      if (s.source === fx.source) tags.push(tag("채택", "on"));
-      if (s.rate === null) tags.push(tag("실패", "err"));
-      else if (!s.live) tags.push(tag("정지"));
+    $("usd-sources").innerHTML = fx.sources.map((s) => {
+      const on = s.source === fx.source && !dead;
+      const dim = s.rate === null || !s.live || dead;
+      const cls = on ? " on" : dim ? " dim" : "";
 
-      const gap = s.rate === null || tick.price === null ? null : tick.price - s.rate;
-      const dim = s.rate === null || !s.live || fx.fails >= FX_FAIL_LIMIT;
-
-      return `<div class="src${dim ? " dim" : ""}">`
-        + `<span class="src-name">${s.source}${tags.join("")}</span>`
-        + `<span class="src-rate">${s.rate === null ? "—" : num(s.rate)}</span>`
-        + `<span class="src-gap ${gap === null ? "" : gap >= 0 ? "pos" : "neg"}">`
-        + `${gap === null ? "—" : signed(gap)}</span>`
-        + `</div>`;
+      return `<span class="${cls}">${SHORT[s.source] || s.source}</span>`
+        + `<span class="${cls}">${s.rate === null ? "—" : num(s.rate)}</span>`;
     }).join("");
   }
 
@@ -282,12 +257,15 @@
     usdEl.textContent = fx.rate === null ? "—" : num(fx.rate);
     usdEl.classList.toggle("stale-value", fxDead || fx.stale);
 
+    // No 채택 badge here: the source line right below names it and shows its rate, so a
+    // badge would just print the same name twice.
     const usdBadges = [];
-    if (fx.source) usdBadges.push(badge(fx.source));
     if (fx.stale) usdBadges.push(badge("STALE", "warn"));
     if (fxDead) usdBadges.push(badge("갱신 실패", "err"));
     else if (!fx.loaded) usdBadges.push(badge("불러오는 중"));
     $("usd-badges").innerHTML = usdBadges.join("");
+
+    renderSources();
 
     // --- USDT
     const usdtEl = $("usdt-value");
@@ -314,8 +292,6 @@
       }
       lastGap = gap;
     }
-
-    renderSources();
 
     // --- notice
     const el = $("notice");
