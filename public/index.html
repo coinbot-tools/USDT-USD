@@ -224,12 +224,12 @@
   // Short labels for the line under the USD value. KB is "KB FX" after the endpoint it
   // comes from (KB Star FX), which is also what tells it apart from 하나 at a glance —
   // both are bank 매매기준율 and the numbers sit within a won of each other.
-  const SHORT = { "하나은행": "하나", "KB국민은행": "KB FX", "Pyth": "Pyth" };
+  const SHORT = { "하나은행": "하나", "KB국민은행": "KB FX", "Yahoo": "Yahoo" };
 
   // The three sources folded into one line under the USD value, rate only — the Gap that
   // matters is the hero one, and a second set of Gaps next to it only muddies which number
   // you are looking at. A source that went quiet keeps its slot dimmed rather than
-  // vanishing: watching 하나은행 freeze while KB and Pyth keep moving is the reason this
+  // vanishing: watching 하나은행 freeze while KB and Yahoo keep moving is the reason this
   // line exists, and a list that changes length hides exactly that.
   function renderSources() {
     const dead = fx.fails >= FX_FAIL_LIMIT;

@@ -1,23 +1,14 @@
 import asyncio
-import logging
-import time
 from datetime import datetime, timezone
 from typing import Dict, Optional
 
-from config import (
-    KB_PYTH_MAX_DIVERGENCE,
-    STALE_AFTER_SECONDS,
-    YAHOO_CHECK_INTERVAL,
-    YAHOO_DIVERGENCE_THRESHOLD,
-)
+from config import KB_REF_MAX_DIVERGENCE, STALE_AFTER_SECONDS
 from fx_packages.kb_fx import fetch_kb_usdkrw
 from fx_packages.naver_fx import fetch_naver_usdkrw
-from fx_packages.pyth_fx import fetch_pyth_usdkrw
-from fx_packages.yahoo_fx import fetch_yahoo_usdkrw
+from fx_packages.yahoo_fx import get_yahoo_usdkrw
 
 _state = {
-    "last_good": None,         # most recent fresh quote we ever adopted
-    "last_yahoo_check": None,  # time.monotonic() of the last cross-check
+    "last_good": None,  # most recent fresh quote we ever adopted
 }
 
 
@@ -34,18 +25,23 @@ def _is_usable(quote: Optional[Dict[str, object]]) -> bool:
     return _age_seconds(quote) <= STALE_AFTER_SECONDS
 
 
-def _kb_is_usable(kb: Optional[Dict[str, object]], pyth: Optional[Dict[str, object]]) -> bool:
-    """KB carries no quote timestamp, so its liveness is judged against Pyth.
+def _kb_is_usable(kb: Optional[Dict[str, object]], ref: Optional[Dict[str, object]]) -> bool:
+    """KB carries no quote timestamp, so its liveness is judged against Yahoo.
 
-    Pyth publishes a real timestamp and trades 24x5, so if it is still fresh and KB
-    agrees with it, KB is quoting. If only KB freezes the two drift apart and KB drops
-    out on its own. And when the market itself is shut (06:00-07:00, weekends) Pyth
-    fails its own age check first, which closes this gate too — so the STALE windows the
-    README documents survive without anything here knowing what time it is.
+    Yahoo publishes a real quote time (regularMarketTime) and tracks offshore spot 24x5,
+    so if it is still fresh and KB agrees with it, KB is quoting. If only KB freezes the
+    two drift apart and KB drops out on its own. And when the market itself is shut
+    (06:00-07:00, weekends) Yahoo fails its own age check first, which closes this gate
+    too — so the STALE windows the README documents survive without anything here
+    knowing what time it is.
+
+    This used to be Pyth's job. Pyth's Hermes endpoint started requiring an API key in
+    the 2026-08-26 Pyth Core upgrade and now answers 401 to anyone without one, so the
+    reference moved to Yahoo, which is the other source here carrying a real timestamp.
     """
-    if kb is None or not _is_usable(pyth):
+    if kb is None or not _is_usable(ref):
         return False
-    return abs(kb["rate"] - pyth["rate"]) <= KB_PYTH_MAX_DIVERGENCE
+    return abs(kb["rate"] - ref["rate"]) <= KB_REF_MAX_DIVERGENCE
 
 
 def _adopt(quote: Dict[str, object], note: Optional[str] = None) -> Dict[str, object]:
@@ -57,91 +53,50 @@ def _adopt(quote: Dict[str, object], note: Optional[str] = None) -> Dict[str, ob
 def _pick(
     naver: Optional[Dict[str, object]],
     kb: Optional[Dict[str, object]],
-    pyth: Optional[Dict[str, object]],
+    yahoo: Optional[Dict[str, object]],
 ) -> Optional[Dict[str, object]]:
-    """하나은행 → KB국민은행 → Pyth priority. None when all three are frozen."""
+    """하나은행 → KB국민은행 → Yahoo priority. None when all three are frozen."""
     if _is_usable(naver):
         return naver
 
-    if _kb_is_usable(kb, pyth):
-        # Agreement with a live Pyth is what just established this rate is current, so
+    if _kb_is_usable(kb, yahoo):
+        # Agreement with a live Yahoo is what just established this rate is current, so
         # stamping `at` here is an honest record of when we confirmed it.
         return {**kb, "at": datetime.now(timezone.utc)}
 
-    if _is_usable(pyth):
-        return pyth
+    if _is_usable(yahoo):
+        return yahoo
 
     return None
 
 
-async def _cross_check(rate: float) -> Optional[str]:
-    """Compare an adopted Pyth rate against Yahoo.
-
-    This never changes the rate. Yahoo is noisier than Pyth and only intermittently
-    reachable, so averaging it in would inject phantom movement into the gap. It is
-    useful purely as an independent sanity check on the oracle feed.
-    """
-    now = time.monotonic()
-    last = _state["last_yahoo_check"]
-    if last is not None and (now - last) < YAHOO_CHECK_INTERVAL:
-        return None
-
-    # Stamp before the call so a 429 still costs us the full interval rather than
-    # retrying every minute and digging the rate limit deeper.
-    _state["last_yahoo_check"] = now
-
-    yahoo = await fetch_yahoo_usdkrw()
-    if yahoo is None or _age_seconds(yahoo) > STALE_AFTER_SECONDS:
-        return None
-
-    divergence = abs(rate - yahoo["rate"])
-    if divergence > YAHOO_DIVERGENCE_THRESHOLD:
-        logging.warning(
-            "Pyth/Yahoo divergence %.2f (Pyth %.2f, Yahoo %.2f)", divergence, rate, yahoo["rate"]
-        )
-        return f"Yahoo괴리 {divergence:.1f}"
-
-    return None
-
-
-async def get_usd_krw(cross_check: bool = True) -> Optional[Dict[str, object]]:
-    """Resolve USD/KRW from 하나은행 first, then KB국민은행, then Pyth, then Yahoo.
+async def get_usd_krw() -> Optional[Dict[str, object]]:
+    """Resolve USD/KRW from 하나은행 first, then KB국민은행, then Yahoo.
 
     Returns {"rate", "source", "at", "stale", "note"} or None if no source has ever
     produced a value. A stale result is normal at night (06:00-07:00 KST) and on
     weekends, when the FX market itself is closed.
 
-    Pass cross_check=False from a serverless caller. The Yahoo cross-check throttles
-    itself through _state, which does not survive between invocations there, so every
-    call would look like the first one and hammer Yahoo into a 429. It only ever adds a
-    display tag, so dropping it costs nothing outside the long-running loop.
+    `note` is always None now. It used to carry a Yahoo-vs-Pyth divergence tag, which
+    cannot survive Yahoo becoming the feed itself — a source cannot cross-check against
+    itself. The coverage did not really go away: KB is now checked against Yahoo on every
+    tick through _kb_is_usable, which is far more often than the old 15-minute tag.
     """
-    naver, kb, pyth = await asyncio.gather(
-        fetch_naver_usdkrw(), fetch_kb_usdkrw(), fetch_pyth_usdkrw()
+    naver, kb, yahoo = await asyncio.gather(
+        fetch_naver_usdkrw(), fetch_kb_usdkrw(), get_yahoo_usdkrw()
     )
 
     # KB is deliberately left out of the candidate pool: it has no `at`, so it would
     # blow up the max() below, and a quote of unknown vintage has no business winning a
     # contest over which frozen value was published most recently.
-    candidates = [quote for quote in (naver, pyth) if quote is not None]
+    candidates = [quote for quote in (naver, yahoo) if quote is not None]
 
-    picked = _pick(naver, kb, pyth)
+    picked = _pick(naver, kb, yahoo)
     if picked is not None:
-        # Yahoo only ever cross-checks the oracle feed, never a bank's published rate.
-        note = None
-        if picked["source"] == "Pyth" and cross_check:
-            note = await _cross_check(picked["rate"])
-        return _adopt(picked, note=note)
-
-    # 하나은행, KB and Pyth are all frozen or unreachable, so Yahoo earns its call.
-    yahoo = await fetch_yahoo_usdkrw()
-    if yahoo is not None:
-        candidates.append(yahoo)
-        if _is_usable(yahoo):
-            return _adopt(yahoo)
+        return _adopt(picked)
 
     # Everything is frozen. Use whichever quote was published most recently: on a
-    # weekend that is Pyth (froze Sat 06:00 KST), not 하나은행 (froze Friday evening).
+    # weekend that is Yahoo (froze Sat 06:00 KST), not 하나은행 (froze Friday evening).
     # KB is absent here by design — see the candidates comment above.
     stale_pool = list(candidates)
     if _state["last_good"] is not None:
@@ -169,24 +124,32 @@ def _describe(
 async def get_all_usd_krw() -> Dict[str, object]:
     """Every source at once, plus which one get_usd_krw would adopt. For the web view.
 
-    Seeing 하나은행 frozen while KB and Pyth keep moving is the point, so all three rows
+    Seeing 하나은행 frozen while KB and Yahoo keep moving is the point, so all three rows
     are always present — a source that failed to fetch keeps its slot with a null rate.
 
-    Unlike get_usd_krw this never calls Yahoo. Yahoo throttles itself through _state,
-    which does not survive between serverless invocations, so it would be hit on every
-    request; and in the windows where all three of these are frozen Yahoo is frozen too.
+    Unlike the version this replaces, Yahoo is fetched here rather than skipped: it is
+    now the night source and the reference KB is gated on, so the view cannot be built
+    without it. Its throttle lives in yahoo_fx._state, which survives inside a warm
+    serverless instance but not across cold starts, so steady polling is throttled as
+    intended while every cold start spends one Yahoo call of its own. If that call 429s
+    with nothing cached yet, Yahoo is absent for that request, the KB gate closes with
+    it, and the response is STALE for that one request.
+
+    Do not count on the edge cache to absorb this: the README records that Vercel
+    overwrites Cache-Control with max-age=0, must-revalidate, so every poll reaches the
+    function. What limits the damage is the throttle inside a warm instance, not the CDN.
     """
-    naver, kb, pyth = await asyncio.gather(
-        fetch_naver_usdkrw(), fetch_kb_usdkrw(), fetch_pyth_usdkrw()
+    naver, kb, yahoo = await asyncio.gather(
+        fetch_naver_usdkrw(), fetch_kb_usdkrw(), get_yahoo_usdkrw()
     )
 
-    picked = _pick(naver, kb, pyth)
+    picked = _pick(naver, kb, yahoo)
     stale = picked is None
 
     if stale:
         # Same rule as get_usd_krw's stale fallback: freshest publish time wins, and KB
         # sits it out because it has no `at` to compare.
-        pool = [quote for quote in (naver, pyth) if quote is not None]
+        pool = [quote for quote in (naver, yahoo) if quote is not None]
         picked = max(pool, key=lambda quote: quote["at"]) if pool else None
 
     return {
@@ -195,7 +158,7 @@ async def get_all_usd_krw() -> Dict[str, object]:
         "stale": stale,
         "sources": [
             _describe("하나은행", naver, _is_usable(naver)),
-            _describe("KB국민은행", kb, _kb_is_usable(kb, pyth)),
-            _describe("Pyth", pyth, _is_usable(pyth)),
+            _describe("KB국민은행", kb, _kb_is_usable(kb, yahoo)),
+            _describe("Yahoo", yahoo, _is_usable(yahoo)),
         ],
     }

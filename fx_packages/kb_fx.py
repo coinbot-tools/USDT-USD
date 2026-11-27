@@ -53,7 +53,7 @@ async def fetch_kb_usdkrw() -> Optional[Dict[str, object]]:
       remembering when it last moved, and a fresh process has no such history.
 
     So this stays a pure function and `usd_krw.py` judges liveness by agreement with
-    Pyth, which does carry a real publish timestamp.
+    Yahoo, which does carry a real quote time.
     """
     for attempt in range(KB_MAX_RETRIES):
         try:

@@ -4,9 +4,11 @@ Only the FX leg lives here. The browser subscribes to Bithumb's public websocket
 USDT directly and does the subtraction itself, so this is called once every 30s per
 edge cache window rather than on every tick.
 
-Naver is the reason this function exists at all: 빗썸·Pyth·KB all send
+Naver is the reason this function exists at all: 빗썸·KB send
 Access-Control-Allow-Origin: *, but 하나은행's quote via Naver does not, so it cannot be
-fetched from a browser.
+fetched from a browser. Yahoo took over Pyth's slot here when Hermes went behind an API
+key, and it is fetched server-side too — partly for the same reason, partly because its
+rate-limit throttle only works if the calls come from one place.
 
 The filename matters. Vercel only looks for a Python entrypoint in app/index/server/
 main/wsgi/asgi.py, at the root or inside src/, app/ or api/. As api/fx.py this failed to
@@ -28,9 +30,8 @@ from fx_packages.usd_krw import get_all_usd_krw  # noqa: E402
 
 
 def _payload():
-    # get_all_usd_krw rather than get_usd_krw: the page shows 하나은행, KB and Pyth side
-    # by side, and it already serialises `at` and skips the Yahoo cross-check that has no
-    # working throttle here.
+    # get_all_usd_krw rather than get_usd_krw: the page shows 하나은행, KB and Yahoo side
+    # by side, and it already serialises `at`.
     usd = asyncio.run(get_all_usd_krw())
 
     if usd["adopted"] is None:
