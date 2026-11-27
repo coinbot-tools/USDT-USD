@@ -19,6 +19,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler
 
 # The function runs from api/, so the repo root has to be on the path before
@@ -27,6 +28,38 @@ from http.server import BaseHTTPRequestHandler
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fx_packages.usd_krw import get_all_usd_krw  # noqa: E402
+
+
+async def _probe_yahoo():
+    """TEMPORARY. Report what Yahoo actually answers from inside the function.
+
+    /api showed Yahoo absent on every production call while the identical code served it
+    fine locally, and the three candidate causes (429, a datacenter-IP block, or the 5s
+    client timeout) need different fixes. The resolver only ever sees None, so this
+    reaches past it to the raw response. Remove once the cause is known.
+    """
+    import aiohttp
+    from fx_packages.yahoo_fx import URL, HEADERS
+
+    out = {"url": URL}
+    start = time.monotonic()
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                URL, headers=HEADERS, timeout=aiohttp.ClientTimeout(total=15)
+            ) as response:
+                body = await response.text()
+                out["status"] = response.status
+                out["body_head"] = body[:300]
+                out["retry_after"] = response.headers.get("Retry-After")
+                out["server"] = response.headers.get("Server")
+    except Exception as exc:
+        out["exception"] = f"{type(exc).__name__}: {exc}"
+    out["elapsed_s"] = round(time.monotonic() - start, 2)
+    # 15s here vs the 5s the resolver uses: if this succeeds slowly, the timeout is the
+    # cause; if it fails fast with a status, the status is.
+    out["resolver_timeout_s"] = 5
+    return out
 
 
 def _payload():
@@ -43,7 +76,10 @@ def _payload():
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
         try:
-            status, body = _payload()
+            if "debug=yahoo" in self.path:  # TEMPORARY, see _probe_yahoo
+                status, body = 200, asyncio.run(_probe_yahoo())
+            else:
+                status, body = _payload()
         except Exception as exc:  # never 500 with a stack trace at the browser
             status, body = 503, {"error": f"{type(exc).__name__}: {exc}"}
 
